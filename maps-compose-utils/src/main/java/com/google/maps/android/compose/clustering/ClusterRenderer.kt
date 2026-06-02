@@ -50,6 +50,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 
 internal interface ClusterRendererItemState<T : ClusterItem> {
     val unclusteredItems: State<Set<T>>
@@ -82,13 +86,6 @@ internal class ComposeUiClusterRenderer<T : ClusterItem>(
 
     private val fakeCanvas = Canvas()
     private val keysToViews = mutableMapOf<ViewKey<T>, ViewInfo>()
-
-    private val fakeLifecycleOwner = object : LifecycleOwner {
-        private val lifecycleRegistry = LifecycleRegistry(this).apply {
-            currentState = Lifecycle.State.RESUMED
-        }
-        override val lifecycle: Lifecycle get() = lifecycleRegistry
-    }
 
     override fun onClustersChanged(clusters: Set<Cluster<T>>) {
         super.onClustersChanged(clusters)
@@ -148,7 +145,11 @@ internal class ComposeUiClusterRenderer<T : ClusterItem>(
                 }
             }
         )
-        view.setViewTreeLifecycleOwner(fakeLifecycleOwner)
+
+        val owner = FakeViewTreeOwner()
+        view.setViewTreeLifecycleOwner(owner)
+        view.setViewTreeSavedStateRegistryOwner(owner)
+
         val renderHandle = viewRendererState.value.startRenderingView(view)
         val rerenderJob = scope.launch {
             collectInvalidationsAndRerender(key, view)
@@ -159,6 +160,7 @@ internal class ComposeUiClusterRenderer<T : ClusterItem>(
             onRemove = {
                 rerenderJob.cancel()
                 renderHandle.dispose()
+                owner.destroy()
             },
         )
         keysToViews[key] = viewInfo
@@ -313,4 +315,25 @@ internal class ComposeUiClusterRenderer<T : ClusterItem>(
         }
     }
 
+}
+
+private class FakeViewTreeOwner : LifecycleOwner, SavedStateRegistryOwner {
+    private val lifecycleRegistry = LifecycleRegistry(this)
+    private val controller = SavedStateRegistryController.create(this)
+
+    override val lifecycle: Lifecycle
+        get() = lifecycleRegistry
+
+    override val savedStateRegistry: SavedStateRegistry
+        get() = controller.savedStateRegistry
+
+    init {
+        controller.performAttach()
+        controller.performRestore(null)
+        lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+    }
+
+    fun destroy() {
+        lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
+    }
 }
